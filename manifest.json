@@ -1,7 +1,7 @@
 {
   "app_id": "bookfinder",
   "display_name": "Book Finder",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "author": "j.b.",
   "description": "Search your own Calibre library and download books to the reader.",
   "entry": "main.py",
@@ -11,11 +11,7 @@
   "settings": [
     {"key": "address", "label": "Calibre address", "type": "text",
      "placeholder": "http://192.168.1.20:8080",
-     "hint": "The address of Calibre's Content server. Away from home it must begin https://."},
-    {"key": "username", "label": "Username", "type": "text",
-     "hint": "Only if your server asks for one. Calibre must be set to basic authentication."},
-    {"key": "password", "label": "Password", "type": "text",
-     "hint": "Kept on the reader as plain text, so use one you use nowhere else."},
+     "hint": "The address of Calibre's Content server. Away from home it must begin https://, and its login is kept with the catalogue in Studio."},
     {"key": "genres", "label": "Genre tabs", "type": "list", "max": 18,
      "placeholder": "Science Fiction",
      "hint": "Calibre tags to show under Genres. Leave empty for your most used genres."},

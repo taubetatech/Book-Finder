@@ -1,6 +1,8 @@
 # Talking to Calibre's Content server: addresses, searches and what its answers hold.
 # Calibre does the searching and sorting. Only the books on one page are ever asked for.
-import binascii
+#
+# A login is never kept here. It belongs to the catalogue in CalmPilot Studio, and studio.py asks
+# CalmPilot to send it, only ever over https://.
 
 PER = 6                          # books on a page
 TAGS_PATH = "/ajax/category/74616773?num=120&sort=popularity&sort_order=desc"    # "tags", in hex
@@ -69,14 +71,6 @@ def problem(address):
     if address.startswith("http://") and not at_home(address):
         return "Away from your home network, the address must begin https://, so nobody can read what is sent."
     return None
-
-
-def headers(settings):
-    user = settings.get("username") or ""
-    if not user:
-        return {}
-    raw = (user + ":" + (settings.get("password") or "")).encode()
-    return {"Authorization": "Basic " + binascii.b2a_base64(raw).decode().strip()}
 
 
 def _words(text):
@@ -198,17 +192,31 @@ class Net:
                     done(ctx, resp)
             finally:
                 self._next(ctx)
-        ctx.net.request(req, answered)
+        send = req.get("send")
+        if send:
+            send(ctx, req["url"], answered)
+        else:
+            ctx.net.request(req, answered)
 
 
-def failed(resp):
+def failed(resp, away=False):
     """What to tell the owner about an answer that isn't one, or None."""
     if not resp.ok:
         if resp.err == "no_network":
             return "The reader isn't on Wi-Fi."
+        if resp.err == "no_fetch":
+            return ("CalmPilot's own way to ask a catalogue isn't there any more, probably after an update, so "
+                    "Book Finder can't use your login. It needs fixing.")
+        if away:
+            return ("Calibre didn't answer (%s). Is the reader online, and are Calibre and Tailscale running "
+                    "on your computer?" % resp.err)
         return "Calibre didn't answer (%s). Is its Content server running, and is the reader on the same Wi-Fi?" % resp.err
     if resp.status == 401:
-        return "Calibre asked for a username and password, or didn't take them. Set them in CalmPilot Studio, and set Calibre to basic authentication."
+        if away:
+            return ("Calibre didn't take the username and password. In CalmPilot Studio, edit the catalogue with this "
+                    "address and give its login. Calibre must be set to basic authentication.")
+        return ("Calibre asks for a password now. Book Finder only sends one over https://, so choose your https:// "
+                "address: Search, Calibre address.")
     if resp.status != 200:
         return "Calibre answered %s." % resp.status
     return None

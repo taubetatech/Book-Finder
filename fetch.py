@@ -8,8 +8,6 @@ import os
 FOLDER = "/sd/Books"
 NO_DOWNLOADER = ("CalmPilot's downloader isn't there any more, probably after an update, so Book Finder "
                  "can't download. Searching still works. Send books from CalmPilot Studio until it is fixed.")
-NO_LOGIN = ("To download with a password, add this Calibre address with its login in CalmPilot Studio too: "
-            "Content, Library, +.")
 
 attempts = 0
 
@@ -74,26 +72,13 @@ def whole(path):
         return False
 
 
-def _origin(url):
-    return "/".join(url.split("/", 3)[:3]).lower()
-
-
-def _catalogue(library, url):
-    """The id of Studio's catalogue at the same server: the downloader sends that one's login."""
-    for c in library.catalogues():
-        c = library.shown(c)
-        if _origin(c.get("url") or "") == _origin(url):
-            return c.get("id")
-    return None
-
-
 class Download:
-    """One book on its way. progress(ctx, bytes) as it goes, done(ctx, error or None) at the end."""
+    """One book on its way, with the login of that Studio catalogue, or None. progress(ctx, bytes) as it goes, done(ctx, error or None) at the end."""
 
-    def __init__(self, url, login, name, progress, done):
+    def __init__(self, url, catalogue, name, progress, done):
         global attempts
         attempts += 1
-        self.url, self.login, self.name = url, login, name
+        self.url, self.catalogue, self.name = url, catalogue, name
         self.progress, self.done = progress, done
         self.path = "%s/.bookfinder-%d.part" % (FOLDER, attempts)
         self.live = True
@@ -106,14 +91,6 @@ class Download:
             download = library.download
         except (ImportError, AttributeError):
             return self._end(ctx, NO_DOWNLOADER)
-        id = None
-        if self.login:
-            try:
-                id = _catalogue(library, self.url)
-            except Exception:
-                pass                              # told as a missing login
-            if id is None:
-                return self._end(ctx, NO_LOGIN)
         try:
             os.mkdir(FOLDER)
         except OSError:
@@ -122,7 +99,7 @@ class Download:
 
         async def fetch():
             try:
-                await download(id, self.url, self.path)
+                await download(self.catalogue, self.url, self.path)
                 error = None if whole(self.path) else "The book arrived damaged. Try again."
             except (TypeError, AttributeError):
                 error = NO_DOWNLOADER             # it is there, but works another way now

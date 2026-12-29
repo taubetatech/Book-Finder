@@ -1,11 +1,13 @@
 # Book Finder: search your own Calibre library and download books to the reader.
 #
-# server.py talks to Calibre, fetch.py downloads, tags.py tells genres from other tags.
+# server.py talks to Calibre, studio.py uses the login kept in CalmPilot Studio, fetch.py downloads,
+# tags.py tells genres from other tags.
 # The server's address comes from the app's settings and is never kept in the code.
 
 from lib.ext.calmpilot import parts as ui
 import fetch
 import server
+import studio
 import tags
 
 W, H = 480, 748
@@ -17,11 +19,13 @@ ROW = 88                             # a book
 DAY = 86400
 TABS = ["Search", "Genres", "Tags"]
 KINDS = [("title", "Title"), ("author", "Author"), ("any", "Title or author")]
-RECENT = 6
+RECENT = 5
 
 settings = {}
+login = None                         # the Studio catalogue whose login is sent, or None
+offered = []                         # addresses found in Studio's catalogues
 net = server.Net()
-view = "home"                        # "home", "results", "book", "sort", "genre" or "failed"
+view = "home"                        # "home", "results", "book", "sort", "genre", "setup" or "failed"
 tab = 0
 known = []                           # [tag, count], from Calibre or as last kept
 ask = None                           # the search shown: {"kind", "text", "genre", "offset"}
@@ -47,9 +51,10 @@ def read_json(ctx, name, default):
 
 
 def load_settings(ctx):
-    global settings
+    global settings, login
     settings = read_json(ctx, "settings.json", {})
     settings["address"] = server.tidy(settings.get("address"))
+    login = studio.catalogue(settings["address"])
 
 
 def tabs_for():
@@ -80,8 +85,14 @@ def label():
 # Asking Calibre
 
 def get(ctx, path, done):
-    net.ask(ctx, {"url": settings["address"] + path, "timeout_ms": 30000,
-                  "headers": server.headers(settings)}, done)
+    req = {"url": settings["address"] + path, "timeout_ms": 30000}
+    if login is not None:
+        req["send"] = studio.sender(login)
+    net.ask(ctx, req, done)
+
+
+def failed(resp):
+    return server.failed(resp, settings["address"].startswith("https://"))
 
 
 def fail(ctx, text):
@@ -103,7 +114,7 @@ def load_tags(ctx, force=False):
     def done(ctx, resp):
         global loading, message
         loading = ""
-        why = server.failed(resp)
+        why = failed(resp)
         found = server.tags_from(ctx.json.decode(resp.body)) if not why else []
         if found:
             known[:] = found
@@ -131,7 +142,7 @@ def search(ctx, kind, text, genre=None, offset=0):
 
     def got_ids(ctx, resp):
         global total, loading
-        why = server.failed(resp)
+        why = failed(resp)
         answer = None if why else ctx.json.decode(resp.body)
         if not isinstance(answer, dict):
             return fail(ctx, why or "Calibre's answer couldn't be read.")
@@ -144,12 +155,12 @@ def search(ctx, kind, text, genre=None, offset=0):
 
     def got_books(ctx, resp, ids):
         global books, loading
-        answer = ctx.json.decode(resp.body) if not server.failed(resp) and resp.body else None
+        answer = ctx.json.decode(resp.body) if not failed(resp) and resp.body else None
         if isinstance(answer, dict):
             books, loading = server.books_from(ids, answer), ""
             return ctx.invalidate()
         if len(ids) == 1:
-            return fail(ctx, server.failed(resp) or "Calibre's answer couldn't be read.")
+            return fail(ctx, failed(resp) or "Calibre's answer couldn't be read.")
         one_by_one(ctx, list(ids), {})            # long descriptions can make a page too large
 
     def one_by_one(ctx, left, found):
@@ -160,7 +171,7 @@ def search(ctx, kind, text, genre=None, offset=0):
         id = left.pop(0)
 
         def got(ctx, resp):
-            answer = ctx.json.decode(resp.body) if not server.failed(resp) and resp.body else None
+            answer = ctx.json.decode(resp.body) if not failed(resp) and resp.body else None
             d = answer.get(str(id)) if isinstance(answer, dict) else None
             found[str(id)] = d or {"title": "Book %s (couldn't be read)" % id}
             order.append(id)
@@ -190,13 +201,22 @@ def type_search(ctx, kind, name):
     ctx.input.text({"title": name, "text": ""}, typed)
 
 
+def use_address(ctx, text):
+    global view, ask, books, message
+    kept = read_json(ctx, "settings.json", {})
+    kept["address"] = server.tidy(text)
+    for old in ("username", "password"):          # an earlier version kept a login of its own
+        kept.pop(old, None)
+    ctx.storage.write("settings.json", ctx.json.encode(kept))
+    net.drop()
+    view, ask, books, message = "home", None, [], ""
+    begin(ctx)
+
+
 def type_address(ctx):
     def typed(ctx, text):
         if text and text.strip():
-            kept = read_json(ctx, "settings.json", {})
-            kept["address"] = server.tidy(text)
-            ctx.storage.write("settings.json", ctx.json.encode(kept))
-            begin(ctx)
+            use_address(ctx, text)
         ctx.invalidate()
     ctx.input.text({"title": "Calibre address", "text": settings.get("address") or "http://"}, typed)
 
@@ -222,7 +242,7 @@ def download(ctx, b):
         job_said = error or "Done. It's in your books."
         ctx.invalidate()
 
-    job = fetch.Download(settings["address"] + b["epub"], bool(settings.get("username")), name, progress, done)
+    job = fetch.Download(settings["address"] + b["epub"], login, name, progress, done)
     job.start(ctx)
     ctx.invalidate()
 
@@ -283,12 +303,16 @@ def lines(ctx, g, y, items, step):
 
 def draw_setup(ctx, g):
     why = server.problem(settings["address"]) if settings["address"] else None
-    ui.info(g, "Set up Book Finder")
-    g.text_box(PAD, ui.INFO_H + 24, W - 2 * PAD, 420, (why + "\n\n" if why else "") +
-               "Give the address of Calibre's Content server. On your computer, open Calibre, choose "
-               "Connect/share, then Start Content server.\n\nIt is easiest to type it in CalmPilot Studio: "
-               "Get apps, Book Finder, Settings. Then close this app and open it again.",
-               font=ctx.fonts.medium)
+    ui.info(g, "Calibre address")
+    g.text_box(PAD, ui.INFO_H + 16, W - 2 * PAD, 230, (why + "\n\n" if why else "") +
+               ("Now: %s\n\n" % settings["address"] if settings["address"] and not why else "") +
+               ("Choose your Calibre server. These are the catalogues in CalmPilot Studio." if offered else
+                "Add your Calibre server as a catalogue in CalmPilot Studio, then open this app again. "
+                "Or type its address here."), font=ctx.fonts.medium)
+    y = ui.INFO_H + 256
+    for a in offered[:6]:
+        chip(ctx, g, PAD, y, W - 2 * PAD, a, ("use", a), a == settings["address"])
+        y += CHIP_H + 8
     foot(g, ["Type it here"], [("address",)])
 
 
@@ -305,7 +329,8 @@ def draw_home(ctx, g):
         for kind, name in KINDS:
             chip(ctx, g, PAD, y, W - 2 * PAD, name, ("type", kind, name))
             y += CHIP_H + 8
-        recent = ctx.state.get("recent", [])
+        foot(g, ["Calibre address"], [("setup",)])
+        recent = ctx.state.get("recent", [])[:RECENT]
         if recent:
             y += 16
             g.text(PAD, y, "Searched before", font=ctx.fonts.medium, bold=True)
@@ -387,7 +412,7 @@ def on_draw(ctx, g):
         ui.info(g, "That didn't work")
         g.text_box(PAD, ui.INFO_H + 30, W - 2 * PAD, 400, message, font=ctx.fonts.medium)
         foot(g, ["Back", "Try again"], [("home",), ("retry",)])
-    elif not settings.get("address") or server.problem(settings["address"]):
+    elif not settings.get("address") or server.problem(settings["address"]) or view == "setup":
         draw_setup(ctx, g)
     elif view == "sort":
         ui.info(g, "Sort by")
@@ -421,6 +446,11 @@ def act(ctx, a):
         search(ctx, "tag", a[1])
     elif kind == "address":
         type_address(ctx)
+    elif kind == "setup":
+        offered[:] = studio.addresses()
+        view = "setup"
+    elif kind == "use":
+        use_address(ctx, a[1])
     elif kind == "tags":
         message = ""
         load_tags(ctx, True)
@@ -464,7 +494,7 @@ def back(ctx):
         stop()                                    # searching needs the connection
     elif view in ("sort", "genre", "book"):
         view = "results"
-    elif view in ("results", "failed"):
+    elif view in ("results", "failed", "setup"):
         net.drop()
         view, loading = "home", ""
     else:
@@ -496,10 +526,13 @@ def begin(ctx):
     load_settings(ctx)
     if settings["address"] and not server.problem(settings["address"]):
         load_tags(ctx)
+    else:
+        offered[:] = studio.addresses()
 
 
 def on_load(ctx):
-    global tab, sort
+    global tab, sort, net
+    net = server.Net()                            # nothing is under way yet
     tab = ctx.state.get("tab", 0)
     sort = ctx.state.get("sort", 0)
     begin(ctx)
@@ -508,3 +541,4 @@ def on_load(ctx):
 def on_leave(ctx):
     stop()
     net.drop()
+    studio.stop()
